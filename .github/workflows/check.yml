@@ -1,0 +1,23 @@
+name: HARBS kanto check
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # 10分ごと(GitHub側の都合で数分遅れることがあります)
+  workflow_dispatch:
+    inputs:
+      test_notify:
+        description: "通知テストだけ送る(1 を入力)"
+        required: false
+        default: ""
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check HARBS
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST_NOTIFY: ${{ github.event.inputs.test_notify }}
+        run: python3 check.py
