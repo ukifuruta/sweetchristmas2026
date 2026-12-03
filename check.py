@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """HARBS クリスマスケーキ(お持ち帰り)の関東地区の予約可否をチェックし、
-予約可能な店舗があれば ntfy でスマホに通知する。読み取り専用(予約操作はしない)。"""
+予約可能な店舗があれば ntfy でスマホに通知する。読み取り専用(予約操作はしない)。
+
+LOOP_MINUTES を指定すると、その時間の間 INTERVAL_SECONDS ごとに繰り返しチェックする。
+"""
 import json
 import os
 import re
 import sys
+import time
 import urllib.request
 
-URL = "https://harbs-xmas.take-eats.jp/select-shop/takeout"
+URL = os.environ.get("TARGET_URL", "https://harbs-xmas.take-eats.jp/select-shop/takeout")
 REGION = "関東地区"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+RENOTIFY_SECONDS = 30 * 60  # 予約可能な状態が続く間、再通知する間隔
+MAX_CONSECUTIVE_ERRORS = 5
 
 
 def fetch_html() -> str:
@@ -49,24 +55,56 @@ def notify(title: str, message: str, click: str = URL, priority: str = "urgent")
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def check_once(state: dict) -> None:
+    """1回チェックする。ページ構造の異常は例外で知らせる。"""
+    shops = parse_shops(fetch_html())
+    region, ok = available_in_region(shops)
+    stamp = time.strftime("%H:%M:%S")
+    print(f"[{stamp}] {REGION}: {len(region)}店舗中 {len(ok)}店舗が予約可能", flush=True)
+    if not region:
+        raise ValueError("関東地区の店舗が0件です(ページ構造の変更の可能性)")
+    if not ok:
+        state["notified"] = {}
+        return
+    now = time.time()
+    names = {s["name"] for s in ok}
+    last = state.get("notified", {})
+    new_names = names - set(last)
+    stale = any(now - last[n] >= RENOTIFY_SECONDS for n in names if n in last)
+    if new_names or stale:
+        text = "\n".join(f"・{s['name']}\n  {s['href']}" for s in ok)
+        notify("HARBS関東で予約可能!", f"{len(ok)}店舗が予約可能に戻りました\n{text}", click=ok[0]["href"])
+        state["notified"] = {n: now for n in names}
+        print("通知しました:", sorted(names), flush=True)
+
+
 def main() -> int:
     if os.environ.get("TEST_NOTIFY") == "1":
         notify("HARBS監視 テスト通知", "このメッセージが届けば通知設定はOKです。", priority="default")
         print("テスト通知を送信しました")
         return 0
 
-    shops = parse_shops(fetch_html())
-    region, ok = available_in_region(shops)
-    print(f"{REGION}: {len(region)}店舗中 {len(ok)}店舗が予約可能")
-    if not region:
-        # 0件は異常。失敗扱いにして GitHub からの失敗メールで気づけるようにする
-        print("関東地区の店舗が0件です。ページ構造の変更を確認してください", file=sys.stderr)
-        return 1
-    if ok:
-        names = "\n".join(f"・{s['name']}\n  {s['href']}" for s in ok)
-        notify("HARBS関東で予約可能!", f"{len(ok)}店舗が予約可能に戻りました\n{names}", click=ok[0]["href"])
-        print("通知しました:", [s["name"] for s in ok])
-    return 0
+    loop_minutes = float(os.environ.get("LOOP_MINUTES") or 0)
+    interval = float(os.environ.get("INTERVAL_SECONDS") or 180)
+    state: dict = {}
+    if loop_minutes <= 0:
+        check_once(state)
+        return 0
+
+    deadline = time.time() + loop_minutes * 60
+    errors = 0
+    while True:
+        try:
+            check_once(state)
+            errors = 0
+        except Exception as e:  # 一時的な通信エラーは続行、続くようなら失敗扱い
+            errors += 1
+            print(f"エラー({errors}/{MAX_CONSECUTIVE_ERRORS}): {e}", file=sys.stderr, flush=True)
+            if errors >= MAX_CONSECUTIVE_ERRORS:
+                return 1
+        if time.time() + interval >= deadline:
+            return 0
+        time.sleep(interval)
 
 
 if __name__ == "__main__":
