@@ -10,12 +10,25 @@ import re
 import sys
 import time
 import urllib.request
+from datetime import datetime, time as dtime
+from zoneinfo import ZoneInfo
 
 URL = os.environ.get("TARGET_URL", "https://harbs-xmas.take-eats.jp/select-shop/takeout")
 REGION = "関東地区"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 RENOTIFY_SECONDS = 30 * 60  # 予約可能な状態が続く間、再通知する間隔
 MAX_CONSECUTIVE_ERRORS = 5
+TZ = ZoneInfo(os.environ.get("WINDOW_TZ", "Asia/Tokyo"))
+
+
+def in_window() -> bool:
+    """WINDOW_START〜WINDOW_END(例 09:45〜17:15、日本時間)の間だけ True。未設定なら常に True。"""
+    start, end = os.environ.get("WINDOW_START"), os.environ.get("WINDOW_END")
+    if not start or not end:
+        return True
+    hm = lambda t: dtime(*map(int, t.split(":")))
+    now, s, e = datetime.now(TZ).time(), hm(start), hm(end)
+    return s <= now < e if s <= e else (now >= s or now < e)
 
 
 def fetch_html() -> str:
@@ -88,23 +101,35 @@ def main() -> int:
     interval = float(os.environ.get("INTERVAL_SECONDS") or 180)
     state: dict = {}
     if loop_minutes <= 0:
-        check_once(state)
+        if in_window():
+            check_once(state)
+        else:
+            print("監視時間外のためスキップ")
         return 0
 
     deadline = time.time() + loop_minutes * 60
     errors = 0
+    was_in_window = None
     while True:
-        try:
-            check_once(state)
-            errors = 0
-        except Exception as e:  # 一時的な通信エラーは続行、続くようなら失敗扱い
-            errors += 1
-            print(f"エラー({errors}/{MAX_CONSECUTIVE_ERRORS}): {e}", file=sys.stderr, flush=True)
-            if errors >= MAX_CONSECUTIVE_ERRORS:
-                return 1
-        if time.time() + interval >= deadline:
+        wait = interval
+        if in_window():
+            was_in_window = True
+            try:
+                check_once(state)
+                errors = 0
+            except Exception as e:  # 一時的な通信エラーは続行、続くようなら失敗扱い
+                errors += 1
+                print(f"エラー({errors}/{MAX_CONSECUTIVE_ERRORS}): {e}", file=sys.stderr, flush=True)
+                if errors >= MAX_CONSECUTIVE_ERRORS:
+                    return 1
+        else:
+            if was_in_window is not False:
+                print("監視時間外のため待機中", flush=True)
+            was_in_window = False
+            wait = min(interval, 60)  # 開始時刻に遅れないよう、時間外は短い間隔で時刻だけ見る
+        if time.time() + wait >= deadline:
             return 0
-        time.sleep(interval)
+        time.sleep(wait)
 
 
 if __name__ == "__main__":
