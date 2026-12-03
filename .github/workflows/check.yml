@@ -2,22 +2,41 @@ name: HARBS kanto check
 
 on:
   schedule:
-    - cron: "3,13,23,33,43,53 * * * *"   # 10分ごと(GitHub側の都合で数分遅れることがあります)
+    - cron: "11,41 * * * *"   # 予備の起動(メインは下の自己起動)
   workflow_dispatch:
     inputs:
       test_notify:
-        description: "通知テストだけ送る(1 を入力)"
+        description: "通知テストだけ送る(1 を入力)。通常の開始は空のまま実行"
         required: false
         default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+# 同時に1つだけ動かす。次の実行は、いまの実行が終わるまで待つ。
+concurrency:
+  group: harbs-check
+  cancel-in-progress: false
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - name: Check HARBS
+
+      - name: Check HARBS (loop)
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TEST_NOTIFY: ${{ github.event.inputs.test_notify }}
+          LOOP_MINUTES: "330"
+          INTERVAL_SECONDS: "180"
         run: python3 check.py
+
+      # 終了直前に自分自身を起動し直して、監視を途切れさせない
+      - name: Start next run
+        if: success() && github.event.inputs.test_notify != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run check.yml --ref "${{ github.ref_name }}" --repo "${{ github.repository }}"
