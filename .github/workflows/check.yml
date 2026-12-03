@@ -2,7 +2,7 @@ name: HARBS kanto check
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # 10分ごと(GitHub側の都合で数分遅れることがあります)
+    - cron: "3,13,23,33,43,53 * * * *"   # 10分ごと(GitHub側の都合で数分遅れることがあります)
   workflow_dispatch:
     inputs:
       test_notify:
