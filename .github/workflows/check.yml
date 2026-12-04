@@ -32,6 +32,8 @@ jobs:
           TEST_NOTIFY: ${{ github.event.inputs.test_notify }}
           LOOP_MINUTES: "330"
           INTERVAL_SECONDS: "180"
+          WINDOW_START: "09:45"
+          WINDOW_END: "17:15"
         run: python3 check.py
 
       # 終了直前に自分自身を起動し直して、監視を途切れさせない
